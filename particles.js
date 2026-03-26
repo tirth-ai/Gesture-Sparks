@@ -52,8 +52,6 @@ const state = {
   shockwaves:  [],
   gravityMode: 'space',
   gravityT:    0,
-  chargeLevel: 0,
-  chargeOrigin: null,
 };
 
 // ── Node ──────────────────────────────────────────────────────────────────────
@@ -158,8 +156,8 @@ class Ribbon {
     for(let i=0;i<this.nodes.length;i++){
       const n=this.nodes[i], frac=i/(this.nodes.length-1);
       const pull=str*(0.2+frac*0.8);
-      n.vx=(n.vx||(n.x-n.px))+(tx-n.x)*pull;
-      n.vy=(n.vy||(n.y-n.py))+(ty-n.y)*pull;
+      n.px -= (tx - n.x) * pull;
+      n.py -= (ty - n.y) * pull;
     }
   }
 
@@ -244,7 +242,7 @@ class Ribbon {
     ctx.lineJoin='round'; ctx.lineCap='round';
     for(let pass=0;pass<3;pass++){
       const gw=(3-pass)*6, ga=[0.06,0.12,0.20][pass];
-      this._drawPath(ctx, left, right);
+      this._drawPath(ctx, N);
       ctx.strokeStyle=this.col.glow;
       ctx.lineWidth=gw; ctx.globalAlpha=ga;
       ctx.stroke();
@@ -284,11 +282,11 @@ class Ribbon {
     ctx.restore();
   }
 
-  _drawPath(ctx,left,right){
-    ctx.beginPath(); ctx.moveTo(left[0].x,left[0].y);
-    for(let i=1;i<left.length-1;i++)
-      ctx.quadraticCurveTo(left[i].x,left[i].y,(left[i].x+left[i+1].x)*0.5,(left[i].y+left[i+1].y)*0.5);
-    ctx.lineTo(left[left.length-1].x,left[left.length-1].y);
+  _drawPath(ctx, nodes){
+    ctx.beginPath(); ctx.moveTo(nodes[0].x,nodes[0].y);
+    for(let i=1;i<nodes.length-1;i++)
+      ctx.quadraticCurveTo(nodes[i].x,nodes[i].y,(nodes[i].x+nodes[i+1].x)*0.5,(nodes[i].y+nodes[i+1].y)*0.5);
+    ctx.lineTo(nodes[nodes.length-1].x,nodes[nodes.length-1].y);
   }
 
   _drawClosedPath(ctx,left,right){
@@ -337,13 +335,15 @@ const ribbonMap=new Map();
 
 function updateRibbons(){
   const activeKeys=new Set();
+  const activeHandIds=new Set();
 
   for(const hand of state.hands){
     const hid=hand._id;
+    activeHandIds.add(hid);
     const isFist=detectFist(hand.landmarks);
 
     if(!state.fistState.has(hid))
-      state.fistState.set(hid,{wasFist:false,chargeT:0});
+      state.fistState.set(hid,{wasFist:false,chargeT:0,chargeLevel:0,chargeOrigin:null});
     const fs=state.fistState.get(hid);
     const justOpened=fs.wasFist&&!isFist;
     fs.wasFist=isFist;
@@ -353,9 +353,9 @@ function updateRibbons(){
     // Charge while fist held
     if(isFist){
       fs.chargeT=(fs.chargeT||0)+1;
-      state.chargeLevel=Math.min(1,fs.chargeT/60);
-      state.chargeOrigin=wristPos;
-      const interval=Math.max(3,10-Math.floor(state.chargeLevel*7));
+      fs.chargeLevel=Math.min(1,fs.chargeT/60);
+      fs.chargeOrigin=wristPos;
+      const interval=Math.max(3,10-Math.floor(fs.chargeLevel*7));
       if(fs.chargeT%interval===0)
         state.shockwaves.push(new Shockwave(wristPos.x,wristPos.y,'charge'));
     }
@@ -364,7 +364,7 @@ function updateRibbons(){
     if(justOpened){
       const held=fs.chargeT||0;
       const charge=Math.min(1,held/60);
-      fs.chargeT=0; state.chargeLevel=0;
+      fs.chargeT=0; fs.chargeLevel=0;
 
       if(held>8){
         state.shockwaves.push(new Shockwave(wristPos.x,wristPos.y,'boom'));
@@ -376,14 +376,14 @@ function updateRibbons(){
           for(let ni=0;ni<ribbon.nodes.length;ni++){
             const frac=ni/(ribbon.nodes.length-1);
             const kick=(15+frac*35)*(0.4+charge*0.6);
-            ribbon.nodes[ni].vy=-kick;
-            ribbon.nodes[ni].vx+=(Math.random()-0.5)*10;
+            ribbon.nodes[ni].py += kick;
+            ribbon.nodes[ni].px -= (Math.random()-0.5)*10;
           }
         }
         state.gravityMode='rise'; state.gravityT=0;
       }
     } else if(!isFist){
-      state.chargeLevel=0;
+      fs.chargeLevel=0;
     }
 
     for(let fi=0;fi<CONFIG.FINGERTIPS.length;fi++){
@@ -404,6 +404,9 @@ function updateRibbons(){
 
   for(const [key] of ribbonMap)
     if(!activeKeys.has(key)) ribbonMap.delete(key);
+
+  for(const hid of state.fistState.keys())
+    if(!activeHandIds.has(hid)) state.fistState.delete(hid);
 }
 
 // ── Render loop ───────────────────────────────────────────────────────────────
@@ -435,15 +438,17 @@ function renderLoop(){
   }
 
   // Charge aura
-  if(state.chargeLevel>0.05&&state.chargeOrigin){
-    const cl=state.chargeLevel;
-    const pulse=0.7+0.3*Math.sin(state.t*0.22);
-    const aR=40+cl*130*pulse;
-    const ag=ctx.createRadialGradient(state.chargeOrigin.x,state.chargeOrigin.y,0,state.chargeOrigin.x,state.chargeOrigin.y,aR);
-    ag.addColorStop(0,`rgba(255,180,255,${(cl*0.65*pulse).toFixed(3)})`);
-    ag.addColorStop(0.4,`rgba(180,80,255,${(cl*0.38*pulse).toFixed(3)})`);
-    ag.addColorStop(1,'rgba(100,0,255,0)');
-    ctx.fillStyle=ag; ctx.beginPath(); ctx.arc(state.chargeOrigin.x,state.chargeOrigin.y,aR,0,Math.PI*2); ctx.fill();
+  for (const fs of state.fistState.values()) {
+    if(fs.chargeLevel>0.05&&fs.chargeOrigin){
+      const cl=fs.chargeLevel;
+      const pulse=0.7+0.3*Math.sin(state.t*0.22);
+      const aR=40+cl*130*pulse;
+      const ag=ctx.createRadialGradient(fs.chargeOrigin.x,fs.chargeOrigin.y,0,fs.chargeOrigin.x,fs.chargeOrigin.y,aR);
+      ag.addColorStop(0,`rgba(255,180,255,${(cl*0.65*pulse).toFixed(3)})`);
+      ag.addColorStop(0.4,`rgba(180,80,255,${(cl*0.38*pulse).toFixed(3)})`);
+      ag.addColorStop(1,'rgba(100,0,255,0)');
+      ctx.fillStyle=ag; ctx.beginPath(); ctx.arc(fs.chargeOrigin.x,fs.chargeOrigin.y,aR,0,Math.PI*2); ctx.fill();
+    }
   }
 
   // Ribbons
@@ -475,31 +480,59 @@ function startMediaPipe(){
 
   hands.onResults(results=>{
     const multi=results.multiHandLandmarks||[];
+    const handedness = results.multiHandedness || [];
     const newHands=[];
 
-    multi.forEach((rawLandmarks,idx)=>{
-      if(!handIds.has(idx)) handIds.set(idx,idCtr++);
+    const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+    const prevEntries=Array.from(prevMap.entries());
+    const assignedKeys=new Set();
 
-      // Update smoothing buffer
-      if(!smoothBuf.has(idx)) smoothBuf.set(idx,[]);
-      const buf=smoothBuf.get(idx);
+    const matches=multi.map((lm,idx)=>{
+      const label=handedness[idx]?handedness[idx].label:'Unknown';
+      let bestKey=null, minDist=0.12;
+      for(const [key,prevLms] of prevEntries){
+        const d=dist(lm[0],prevLms[0]);
+        if(d<minDist){ minDist=d; bestKey=key; }
+      }
+      if(bestKey && !assignedKeys.has(bestKey)){
+        assignedKeys.add(bestKey);
+        return {lm, key:bestKey};
+      }
+      return {lm, label};
+    });
+
+    matches.forEach(m=>{
+      if(!m.key){
+        let k=m.label;
+        while(assignedKeys.has(k)) k+='_alt';
+        assignedKeys.add(k);
+        m.key=k;
+      }
+      const {lm:rawLandmarks,key}=m;
+      if(!handIds.has(key)) handIds.set(key,idCtr++);
+
+      if(!smoothBuf.has(key)) smoothBuf.set(key,[]);
+      const buf=smoothBuf.get(key);
       buf.push(rawLandmarks);
       if(buf.length>SMOOTH_FRAMES) buf.shift();
 
-      // Average across buffer frames — removes jitter
       const landmarks=rawLandmarks.map((_,li)=>({
         x: buf.reduce((s,f)=>s+f[li].x,0)/buf.length,
         y: buf.reduce((s,f)=>s+f[li].y,0)/buf.length,
         z: buf.reduce((s,f)=>s+f[li].z,0)/buf.length,
       }));
 
-      prevMap.set(idx,landmarks.map(l=>({...l})));
-      newHands.push({landmarks,_id:handIds.get(idx)});
+      prevMap.set(key,landmarks.map(l=>({...l})));
+      newHands.push({landmarks,_id:handIds.get(key)});
     });
 
-    if(multi.length<prevMap.size)
-      for(const k of prevMap.keys())
-        if(k>=multi.length){prevMap.delete(k);handIds.delete(k);smoothBuf.delete(k);}
+    for(const key of handIds.keys()){
+      if(!assignedKeys.has(key)){
+        prevMap.delete(key);
+        handIds.delete(key);
+        smoothBuf.delete(key);
+      }
+    }
 
     state.hands=newHands;
   });
